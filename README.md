@@ -1,5 +1,11 @@
 # Project Document: BunkerWeb (Native Linux WAF) in Front of Apache HTTP Server
 
+---
+<img width="840" height="472" alt="image" src="https://github.com/user-attachments/assets/2af013bd-da52-43e8-9893-0916e5889a75" />
+
+---
+
+
 - **Document Version:** 1.0
 - **Architecture Pattern:** Dedicated WAF Host (Linux, **no Docker**) -> Dedicated Backend Host (Linux + Apache + Web App)
 - **Scope:** Architecture review, native Linux deployment, Apache backend hardening, WAF tuning, authorized attack testing, and operational runbooks.
