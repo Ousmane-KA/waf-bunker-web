@@ -1,5 +1,9 @@
 # **Projet complet : déploiement d’un WAF ModSecurity + OWASP CRS sur Debian 12**
 
+---
+<img width="842" height="473" alt="image" src="https://github.com/user-attachments/assets/19d3694d-11e0-4531-86be-2ba1034bcb51" />
+---
+
 Je te propose un projet structuré comme un déploiement professionnel, depuis l'installation des deux serveurs jusqu'à la mise en production, aux tests de sécurité et à la supervision.
 
 L'objectif est de protéger une application web hébergée sur Tomcat avec **Apache HTTP Server + ModSecurity v2 + OWASP Core Rule Set (CRS)**.
