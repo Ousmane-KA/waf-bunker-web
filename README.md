@@ -22,6 +22,9 @@ sudo timedatectl set-timezone UTC
 ```
 Allow only the required traffic (`80/tcp`, `443/tcp`, `443/udp`, SSH, and restricted admin access) using `ufw` or `nftables`.
 
+<img width="1470" height="446" alt="image" src="https://github.com/user-attachments/assets/f08275e5-7da0-45fc-ab86-c0e6afa7d4fc" />
+
+
 #### ii) Add the repository and install native packages :
 - Add the GPG key and official BunkerWeb repository for your distribution (Debian/Ubuntu/RHEL) following the official documentation for your release.
 - Install the core package (and scheduler/UI components if split in your version):
