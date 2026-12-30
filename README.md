@@ -1,100 +1,169 @@
-# **Guide de déploiement — Coraza WAF + Apache Tomcat + application vulnérable**
+# **Projet complet : déploiement d’un WAF ModSecurity + OWASP CRS sur Debian 12**
 
-Nous allons réaliser un laboratoire de test sur deux serveurs Debian 12, sans Docker.
+Je te propose un projet structuré comme un déploiement professionnel, depuis l'installation des deux serveurs jusqu'à la mise en production, aux tests de sécurité et à la supervision.
 
-Je te propose d'utiliser **OWASP Security Shepherd** comme application vulnérable : contrairement à une application Java classique, elle est conçue pour apprendre les tests d'intrusion web et dispose d'une procédure officielle d'installation manuelle sur Tomcat, sans Docker. Sa documentation indique que cette installation nécessite **Tomcat 11 et Java 17 ou supérieur**.&#x20;
+L'objectif est de protéger une application web hébergée sur Tomcat avec **Apache HTTP Server + ModSecurity v2 + OWASP Core Rule Set (CRS)**.
 
-[image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
+Je pars sur les hypothèses suivantes :
 
-OWASP Security Shepherd+1
+- Deux machines virtuelles Debian 12.
+- Pas de Docker.
+- Un réseau privé entre les deux serveurs.
+- Apache joue le rôle de reverse proxy et de WAF.
+- Tomcat héberge l'application.
+- Une phase de préproduction avant l'activation du blocage en production.
 
+Les adresses IP ci-dessous sont des exemples à remplacer par celles de ton infrastructure.
 
+## **1. Architecture cible**
 
-## **1. Architecture et adresses IP**
+Zone publique
 
-Nous allons utiliser ces adresses d'exemple. Remplace-les par celles de tes machines si elles sont différentes.
+**Internet / Utilisateurs**
 
-**Machine de test**
+HTTPS – port 443
 
-OWASP ZAP / navigateur / curl
+**SERVEUR 1 – WAF**
 
-SERVEUR 1 — Debian 12
+DMZ
 
-**192.168.10.10**\
-**HAProxy + Coraza SPOA + OWASP CRS**
+# **192.168.10.10**
 
-Entrée HTTP/HTTPS : 80 / 443
+Debian 12
 
-Service Coraza SPOA : localhost:9000
+- Apache HTTP Server
+- ModSecurity v2
+- OWASP CRS
+- Certificat TLS
+- Reverse proxy
+- Logs et supervision
 
-Réseau privé — port 8080
+  Ports publics : 80 et 443
 
-SERVEUR 2 — Debian 12
+Réseau privé – port 8080
 
-**192.168.10.20**\
-**Java 17 + Tomcat 11 + Security Shepherd**
+**SERVEUR 2 – APPLICATION**
 
-Application vulnérable : port 8080
+Réseau interne
 
-Accès direct depuis Internet interdit
+# **192.168.10.20**
 
-Le principe est que le navigateur ne communique jamais directement avec Tomcat. Toutes les requêtes passent d'abord par HAProxy et Coraza.
+Debian 12
 
-**Important :** Security Shepherd est volontairement vulnérable. Il faut isoler le laboratoire du réseau de production et ne jamais exposer directement l'application à Internet.&#x20;
+- Java
+- Apache Tomcat
+- Application web
+- Base de données si nécessaire
 
-[image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
+  Port 8080 accessible uniquement depuis le WAF
 
-OWASP Security Shepherd+1
+**Flux attendu :** navigateur → HTTPS → Apache/ModSecurity/CRS → HTTP privé → Tomcat.
 
-
+Pour une production à haute disponibilité, nous ajouterons ensuite un deuxième WAF et un deuxième serveur applicatif. On commence par construire et valider ce socle à deux serveurs.
 
 ## **2. Préparer les deux serveurs**
 
-Sur les deux serveurs, commence par mettre Debian à jour :
+### **Plan d'adressage**
+
+| Paramètre  | Serveur WAF     | Serveur application |
+| ---------- | --------------- | ------------------- |
+| Nom        | `waf01`         | `app01`             |
+| OS         | Debian 12       | Debian 12           |
+| IP privée  | `192.168.10.10` | `192.168.10.20`     |
+| Passerelle | Selon réseau    | Selon réseau        |
+| Service    | Apache          | Tomcat              |
+| Ports      | 80, 443         | 8080 privé          |
+
+Configure les adresses IP statiques avec ton outil réseau habituel (NetworkManager, systemd-networkd ou `/etc/network/interfaces`, selon l'installation).
+
+### **Étape 2.1 – Mettre à jour les deux serveurs**
+
+À exécuter sur chaque machine :
 
 ```bash
 sudo apt update
 sudo apt full-upgrade -y
-sudo apt install -y curl wget git vim unzip ca-certificates
+sudo apt install -y curl wget vim sudo ca-certificates gnupg
+sudo reboot
 ```
 
-Vérifie la version et les interfaces réseau :
+Après redémarrage, vérifie :
 
 ```bash
-cat /etc/debian_version
-hostname -I
+cat /etc/os-release
 ip -br addr
+hostnamectl
 ```
 
-Sur le serveur WAF, installe HAProxy et les outils de compilation :
+Configure les noms d'hôtes :
+
+Sur le WAF :
 
 ```bash
-sudo apt install -y \
-  haproxy rsyslog \
-  build-essential make git
+sudo hostnamectl set-hostname waf01
 ```
 
-Sur le serveur applicatif, installe Java 17 et les dépendances de base :
+Sur le serveur applicatif :
 
 ```bash
-sudo apt install -y \
-  openjdk-17-jdk \
-  mariadb-server \
-  libargon2-1 \
-  curl wget git unzip
+sudo hostnamectl set-hostname app01
 ```
 
-Vérifie Java :
+### **Étape 2.2 – Vérifier la communication réseau**
+
+Depuis le WAF :
+
+```bash
+ping -c 4 192.168.10.20
+```
+
+Depuis le serveur applicatif :
+
+```bash
+ping -c 4 192.168.10.10
+```
+
+Les deux machines doivent communiquer sur le réseau privé.
+
+## **3. Installer l'application sur le serveur 2**
+
+Pour le laboratoire, nous utiliserons OWASP Security Shepherd, une application volontairement vulnérable destinée à la formation et aux tests de sécurité. Sa documentation actuelle prévoit une installation manuelle avec Tomcat 11, Java 17 et MariaDB, sans Docker.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
+
+OWASP Security Shepherd+2
+
+
+
+Laboratoire isolé uniquement
+
+Ne déploie pas cette application vulnérable sur un serveur de production accessible au public. Pour une vraie application de production, remplace cette étape par le déploiement de ton application métier.
+
+### **Étape 3.1 – Installer Java et MariaDB**
+
+Sur `app01` :
+
+```bash
+sudo apt update
+sudo apt install -y openjdk-17-jdk-headless mariadb-server libargon2-1
+```
+
+Vérifier Java :
 
 ```bash
 java -version
 ```
 
-Tu dois obtenir une version Java 17.
+Vérifier MariaDB :
 
-## **3. Installer Tomcat 11 sur le serveur applicatif**
+```bash
+sudo systemctl enable --now mariadb
+sudo systemctl status mariadb
+```
 
-La documentation Security Shepherd demande Tomcat 11 pour sa version actuelle. Le paquet Debian 12 ne fournit pas nécessairement cette version ; nous allons donc installer Tomcat manuellement dans `/opt/tomcat`.&#x20;
+### **Étape 3.2 – Installer Tomcat 11**
+
+La documentation Security Shepherd demande Tomcat 11 ; elle précise que Tomcat 10 et les versions antérieures ne sont pas compatibles avec cette version de l'application. Tomcat 11 requiert Java 17 ou plus.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
 
@@ -108,42 +177,48 @@ Créer un utilisateur dédié :
 sudo useradd \
   --system \
   --home-dir /opt/tomcat \
+  --create-home \
   --shell /usr/sbin/nologin \
   tomcat
 ```
 
-Télécharge une version stable de Tomcat 11 depuis le site officiel :
+Télécharge Tomcat depuis le site officiel :
 
 [Téléchargement officiel Apache Tomcat 11](https://tomcat.apache.org/download-11.cgi?utm_source=chatgpt.com)
 
-Télécharge l'archive `tar.gz` de la version choisie et vérifie son SHA-512 avec le fichier de sommes publié par Apache.
+Choisis une version stable 11.x, puis télécharge son archive depuis la page officielle. Vérifie le SHA-512 publié par Apache avant extraction.
 
-Exemple, après téléchargement de l'archive dans `/tmp` :
+Après avoir placé l'archive dans `/tmp`, adapte son nom :
 
 ```bash
 cd /tmp
-sudo mkdir -p /opt/tomcat
+sha512sum apache-tomcat-11*.tar.gz
+```
 
-sudo tar -xzf apache-tomcat-11.*.tar.gz \
-  --strip-components=1 \
-  -C /opt/tomcat
+Compare la somme avec celle publiée par Apache, puis :
+
+```bash
+sudo mkdir -p /opt/tomcat
+sudo tar -xzf apache-tomcat-11*.tar.gz \
+  --strip-components=1 -C /opt/tomcat
 
 sudo chown -R tomcat:tomcat /opt/tomcat
 sudo chmod +x /opt/tomcat/bin/*.sh
 ```
 
-Créer le service systemd :
+### **Étape 3.3 – Créer le service systemd Tomcat**
 
 ```bash
-sudo nano /etc/systemd/system/tomcat.service
+sudo vim /etc/systemd/system/tomcat.service
 ```
 
-Contenu :
+Insère :
 
 ```ini
 [Unit]
 Description=Apache Tomcat 11
-After=network.target
+After=network.target mariadb.service
+Requires=mariadb.service
 
 [Service]
 Type=forking
@@ -152,15 +227,25 @@ Group=tomcat
 Environment="JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64"
 Environment="CATALINA_HOME=/opt/tomcat"
 Environment="CATALINA_BASE=/opt/tomcat"
+Environment="CATALINA_PID=/opt/tomcat/temp/tomcat.pid"
 ExecStart=/opt/tomcat/bin/startup.sh
 ExecStop=/opt/tomcat/bin/shutdown.sh
 Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Active le service :
+Vérifie le chemin de Java :
+
+```bash
+readlink -f "$(which java)"
+```
+
+Si le chemin diffère, adapte `JAVA_HOME`.
+
+Démarre Tomcat :
 
 ```bash
 sudo systemctl daemon-reload
@@ -168,52 +253,248 @@ sudo systemctl enable --now tomcat
 sudo systemctl status tomcat
 ```
 
-Vérifie que Tomcat écoute :
+### **Étape 3.4 – Restreindre Tomcat au réseau privé**
+
+Tomcat ne doit pas être accessible directement depuis Internet.
+
+Dans `/opt/tomcat/conf/server.xml`, configure le connecteur HTTP pour écouter sur l'IP privée du serveur :
+
+```xml
+<Connector
+    address="192.168.10.20"
+    port="8080"
+    protocol="HTTP/1.1"
+    connectionTimeout="20000"
+    redirectPort="8443" />
+```
+
+Vérifie qu'il n'existe pas un second connecteur HTTP non restreint.
+
+Redémarre :
+
+```bash
+sudo systemctl restart tomcat
+```
+
+Vérifie :
 
 ```bash
 sudo ss -lntp | grep 8080
 ```
 
-À ce stade, Tomcat doit démarrer. Nous limiterons ensuite son écoute à l'interface privée ou à localhost selon la configuration retenue.
+Tu dois voir le port 8080 lié à `192.168.10.20`, et non à toutes les interfaces.
 
-## **4. Configurer MariaDB pour Security Shepherd**
+### **Étape 3.5 – Installer Security Shepherd**
 
-Sur le serveur applicatif :
+La procédure officielle sans Docker est disponible ici :
+
+[OWASP Security Shepherd – Manual Setup](https://owasp.github.io/SecurityShepherd/manual-setup/?utm_source=chatgpt.com)
+
+Elle prévoit notamment :
+
+- Le téléchargement du fichier WAR et de son fichier SHA-256.
+- La vérification de son empreinte.
+- Le déploiement dans Tomcat.
+- La configuration de MariaDB depuis l'assistant d'installation.
+
+Télécharge une release officielle, puis vérifie son intégrité :
 
 ```bash
-sudo systemctl enable --now mariadb
-sudo systemctl status mariadb
+sha256sum --check SecurityShepherd-4.0.0.war.sha256
 ```
 
-Définis un mot de passe administrateur MariaDB fort :
+Adapte le nom au fichier réellement téléchargé.
+
+Déploie-la :
 
 ```bash
-sudo mariadb
+sudo cp SecurityShepherd-4.0.0.war \
+  /opt/tomcat/webapps/ROOT.war
+
+sudo chown tomcat:tomcat /opt/tomcat/webapps/ROOT.war
+sudo systemctl restart tomcat
 ```
 
-Dans MariaDB :
+Consulte les journaux :
 
-```sql
-ALTER USER 'root'@'localhost'
-IDENTIFIED BY 'REMPLACE_PAR_UN_MOT_DE_PASSE_LONG_ET_UNIQUE';
-
-FLUSH PRIVILEGES;
-EXIT;
+```bash
+sudo journalctl -u tomcat -f
 ```
 
-Conserve ce mot de passe : il sera utilisé lors de la configuration de Security Shepherd.
-
-La documentation du projet précise que MariaDB doit être installée sur le même serveur que Tomcat et que la connexion applicative doit utiliser `localhost`. Ne désactive pas la résolution des noms d'hôtes MariaDB.&#x20;
+La documentation Security Shepherd décrit ensuite la configuration de la base `core`, le jeton d'authentification et l'initialisation des bases de données. Effectue cette initialisation uniquement dans le laboratoire isolé.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
 
-OWASP Security Shepherd+1
+OWASP Security Shepherd
 
 
 
-## **5. Activer HTTPS sur Tomcat**
+## **4. Installer Apache et ModSecurity sur le serveur 1**
 
-Security Shepherd attend une connexion HTTPS. Nous allons créer un certificat de laboratoire sur le serveur applicatif.
+### **Étape 4.1 – Installer Apache et le WAF**
+
+Sur `waf01` :
+
+```bash
+sudo apt update
+
+sudo apt install -y \
+  apache2 \
+  libapache2-mod-security2 \
+  modsecurity-crs
+```
+
+Active les modules :
+
+```bash
+sudo a2enmod security2
+sudo a2enmod proxy
+sudo a2enmod proxy_http
+sudo a2enmod headers
+sudo a2enmod ssl
+sudo a2enmod rewrite
+sudo a2enmod remoteip
+```
+
+Active Apache :
+
+```bash
+sudo systemctl enable apache2
+```
+
+Vérifie les modules :
+
+```bash
+sudo apachectl -M | grep -E 'security|proxy|ssl|headers'
+```
+
+Le paquet ModSecurity Debian fournit le module Apache, un fichier de configuration et un fichier de règles chargé depuis `/etc/modsecurity/`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://modsecurity.org\&sz=32)
+
+ModSecurity+1
+
+
+
+### **Étape 4.2 – Activer la configuration ModSecurity**
+
+Copie le fichier recommandé :
+
+```bash
+sudo cp \
+  /etc/modsecurity/modsecurity.conf-recommended \
+  /etc/modsecurity/modsecurity.conf
+```
+
+Édite-le :
+
+```bash
+sudo vim /etc/modsecurity/modsecurity.conf
+```
+
+Pour la première phase, conserve :
+
+```apache
+SecRuleEngine DetectionOnly
+```
+
+Configure également :
+
+```apache
+SecRequestBodyAccess On
+SecResponseBodyAccess Off
+SecAuditEngine RelevantOnly
+SecAuditLogParts ABIJDEFHZ
+SecAuditLogType Serial
+SecAuditLog /var/log/apache2/modsec_audit.log
+```
+
+La désactivation de l'inspection des réponses ici limite la charge et évite d'inspecter inutilement les contenus retournés ; elle devra être réévaluée selon tes besoins et les capacités de l'application.
+
+Ne passe pas encore en mode blocage.
+
+## **5. Activer OWASP CRS correctement**
+
+Sur Debian 12, le paquet `modsecurity-crs` fournit notamment :
+
+- `/etc/modsecurity/crs/crs-setup.conf`
+- `/etc/modsecurity/crs/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf`
+- `/etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf`
+- `/usr/share/modsecurity-crs/owasp-crs.load`
+- `/usr/share/modsecurity-crs/rules/`
+
+La version du paquet Bookworm est basée sur CRS 3.3.4.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://packages.debian.org\&sz=32)
+
+packages.debian.org+1
+
+
+
+### **Étape 5.1 – Vérifier les fichiers réellement installés**
+
+```bash
+dpkg -L modsecurity-crs
+```
+
+Puis :
+
+```bash
+cat /usr/share/modsecurity-crs/owasp-crs.load
+```
+
+Vérifie également que le fichier suivant existe :
+
+```bash
+ls -l /etc/modsecurity/crs/crs-setup.conf
+```
+
+### **Étape 5.2 – Vérifier l'inclusion dans Apache**
+
+```bash
+sudo cat /etc/apache2/mods-available/security2.conf
+```
+
+Le fichier doit notamment inclure le chargeur CRS, généralement avec :
+
+```apache
+IncludeOptional /usr/share/modsecurity-crs/*.load
+```
+
+Sur la configuration Debian habituelle, ce chargeur inclut lui-même le fichier de configuration CRS, les exclusions et les règles. **Ne rajoute pas une deuxième inclusion manuelle des règles**, car cela pourrait charger les mêmes règles deux fois.
+
+Si la ligne d'inclusion CRS est absente, ajoute-la dans le bloc `<IfModule security2_module>` de `security2.conf`.
+
+### **Étape 5.3 – Régler CRS**
+
+Édite :
+
+```bash
+sudo vim /etc/modsecurity/crs/crs-setup.conf
+```
+
+Pour commencer :
+
+- Conserve le niveau de paranoïa 1.
+- Conserve les seuils de détection par défaut.
+- Ne crée pas d'exclusions globales.
+- Garde les fichiers d'exclusion personnalisés pour les besoins propres à l'application.
+
+Le CRS utilise un système de score d'anomalie : les seuils et les exclusions doivent être adaptés à l'application et testés avant le blocage en production.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://coreruleset.org\&sz=32)
+
+CRS Project+1
+
+
+
+## **6. Configurer le chiffrement entre le WAF et Tomcat**
+
+Petite correction importante par rapport à l'étape précédente : Security Shepherd attend HTTPS. Nous allons donc utiliser le port 8443 de Tomcat et non exposer son port HTTP 8080 au WAF.
+
+### **Étape 6.1 – Créer un certificat de laboratoire pour Tomcat**
+
+Sur `app01` :
 
 ```bash
 sudo -u tomcat keytool -genkeypair \
@@ -221,21 +502,17 @@ sudo -u tomcat keytool -genkeypair \
   -keyalg RSA \
   -keysize 3072 \
   -validity 825 \
-  -dname "CN=192.168.10.20" \
-  -ext "SAN=IP:192.168.10.20" \
+  -dname "CN=app01.internal" \
+  -ext "SAN=DNS:app01.internal,IP:192.168.10.20" \
   -storetype PKCS12 \
-  -keystore /opt/tomcat/conf/shepherd.p12
+  -keystore /opt/tomcat/conf/app01.p12
 ```
 
-Choisis un mot de passe pour le keystore et conserve-le.
+Le certificat est ici destiné à un environnement de test. En production, utilise un certificat délivré par ton autorité de certification interne et fais vérifier ce certificat par Apache.
 
-Édite le fichier :
+### **Étape 6.2 – Configurer le connecteur HTTPS Tomcat**
 
-```bash
-sudo nano /opt/tomcat/conf/server.xml
-```
-
-Dans la section `Service name="Catalina"`, ajoute un connecteur HTTPS :
+Dans `/opt/tomcat/conf/server.xml`, ajoute ce connecteur dans le service Catalina :
 
 ```xml
 <Connector
@@ -245,94 +522,362 @@ Dans la section `Service name="Catalina"`, ajoute un connecteur HTTPS :
     SSLEnabled="true"
     scheme="https"
     secure="true"
-    proxyName="192.168.10.10"
-    proxyPort="443">
+    maxThreads="150">
     <SSLHostConfig>
         <Certificate
-            certificateKeystoreFile="/opt/tomcat/conf/shepherd.p12"
-            certificateKeystorePassword="MOT_DE_PASSE_KEYSTORE"
-            certificateKeystoreType="PKCS12"
-            certificateKeyAlias="tomcat" />
+            certificateKeystoreFile="/opt/tomcat/conf/app01.p12"
+            certificateKeystorePassword="REMPLACER_PAR_UN_SECRET"
+            certificateKeystoreType="PKCS12" />
     </SSLHostConfig>
 </Connector>
 ```
 
-Remplace `MOT_DE_PASSE_KEYSTORE` par le mot de passe choisi.
+Remplace le secret par un vrai mot de passe, protège le fichier et garde-le accessible uniquement à l'utilisateur Tomcat.
 
-Vérifie que le connecteur HTTP 8080 ne sera pas accessible directement depuis le réseau. Pour ce laboratoire, nous utiliserons le connecteur HTTPS 8443 entre HAProxy et Tomcat.
+Si le connecteur HTTP 8080 n'est plus nécessaire, désactive-le pour éviter un accès non chiffré.
 
 Redémarre Tomcat :
 
 ```bash
 sudo systemctl restart tomcat
-sudo systemctl status tomcat
 sudo ss -lntp | grep 8443
 ```
 
-## **6. Déployer l'application vulnérable OWASP Security Shepherd**
+### **Étape 6.3 – Tester le backend depuis le WAF**
 
-[OWASP Security Shepherd download | SourceForge.net](https://images.openai.com/static-rsc-4/GxtpLha6OI62XerWYu4pDUieLVKS5N0bsBCAjMZWn_cu-AFXBKYx5CTLYZSlcx6SNxcjx7crftSKWWzXvXCnKMwuM3FRKIN_1hJzPZ73xrWfIRW1H3_9rcLPB4T50tgxQ7u95CDeiKQ8h_128FRE8Y07hImdIlnM58hgXozp0oM?purpose=inline)
-
-**OWASP Security Shepherd**
-
-Application de formation aux vulnérabilités web, conçue pour être testée.
-
-[Guide officiel d'installation manuelle](https://owasp.github.io/SecurityShepherd/manual-setup/?utm_source=chatgpt.com)
-
-### **6.1 Télécharger la version publiée**
-
-Sur le serveur applicatif :
+Sur `waf01` :
 
 ```bash
-sudo apt install -y jq
-mkdir -p ~/security-shepherd
-cd ~/security-shepherd
+curl -vk https://192.168.10.20:8443/
 ```
 
-Récupère l'adresse de la dernière version publiée :
+Le `-k` désactive la vérification du certificat uniquement pour ce test avec le certificat autosigné. Il ne faut pas conserver cette pratique en production.
+
+## **7. Configurer Apache comme reverse proxy WAF**
+
+### **Étape 7.1 – Créer un VirtualHost**
+
+Sur `waf01` :
 
 ```bash
-API="https://api.github.com/repos/OWASP/SecurityShepherd/releases/latest"
-
-WAR_URL=$(curl -fsSL "$API" |
-  jq -r '.assets[] | select(.name | endswith(".war")) | .browser_download_url' |
-  head -n 1)
-
-SHA_URL=$(curl -fsSL "$API" |
-  jq -r '.assets[] | select(.name | endswith(".war.sha256")) | .browser_download_url' |
-  head -n 1)
-
-echo "$WAR_URL"
-echo "$SHA_URL"
+sudo vim /etc/apache2/sites-available/application.conf
 ```
 
-Si les deux variables sont renseignées, télécharge les fichiers :
+Configuration de laboratoire :
 
-```bash
-test -n "$WAR_URL" && test -n "$SHA_URL" || {
-  echo "Archive WAR ou checksum introuvable dans la dernière release."
-  exit 1
-}
+```apache
+<VirtualHost *:80>
+    ServerName waf.lab.example
 
-curl -fL "$WAR_URL" -o SecurityShepherd.war
-curl -fL "$SHA_URL" -o SecurityShepherd.war.sha256
+    Redirect permanent / https://waf.lab.example/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName waf.lab.example
+
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/certs/waf-lab.crt
+    SSLCertificateKeyFile /etc/ssl/private/waf-lab.key
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    SSLProxyEngine On
+
+    # LABORATOIRE UNIQUEMENT :
+    # ne pas utiliser cette désactivation de vérification en production.
+    SSLProxyVerify none
+    SSLProxyCheckPeerName off
+    SSLProxyCheckPeerExpire off
+
+    RequestHeader set X-Forwarded-Proto "https"
+
+    ProxyPass / https://192.168.10.20:8443/ connectiontimeout=5 timeout=60
+    ProxyPassReverse / https://192.168.10.20:8443/
+
+    ErrorLog ${APACHE_LOG_DIR}/application_error.log
+    CustomLog ${APACHE_LOG_DIR}/application_access.log combined
+</VirtualHost>
 ```
 
-Vérifie le checksum selon le format du fichier `.sha256` fourni par la release :
+**Important :** les directives `SSLProxyVerify none` et `SSLProxyCheckPeerName off` ne sont acceptables que pour le test avec le certificat autosigné du laboratoire. En production, installe la CA qui a signé le certificat de Tomcat, configure `SSLProxyCACertificateFile`, active la vérification du certificat et du nom du serveur, puis valide la connexion.
+
+### **Étape 7.2 – Certificat TLS du frontal**
+
+Pour un vrai nom de domaine public, utilise un certificat valide délivré par une autorité reconnue.
+
+Pour un laboratoire, tu peux générer un certificat autosigné :
 
 ```bash
-sha256sum SecurityShepherd.war
-cat SecurityShepherd.war.sha256
+sudo openssl req -x509 -nodes -days 365 \
+  -newkey rsa:3072 \
+  -keyout /etc/ssl/private/waf-lab.key \
+  -out /etc/ssl/certs/waf-lab.crt \
+  -subj "/CN=waf.lab.example" \
+  -addext "subjectAltName=DNS:waf.lab.example"
 ```
 
-Compare les deux valeurs avant de déployer le fichier.
+```bash
+sudo chmod 600 /etc/ssl/private/waf-lab.key
+```
 
-### **6.2 Préparer le mot de passe MariaDB dans Tomcat**
-
-Crée le fichier de configuration :
+### **Étape 7.3 – Activer le site**
 
 ```bash
-sudo nano /opt/tomcat/conf/database.properties
+sudo a2ensite application.conf
+sudo a2dissite 000-default.conf
+```
+
+Teste la configuration :
+
+```bash
+sudo apachectl configtest
+```
+
+Tu dois obtenir :
+
+```plaintext
+Syntax OK
+```
+
+Puis :
+
+```bash
+sudo systemctl restart apache2
+sudo systemctl status apache2
+```
+
+La configuration utilise `ProxyPass` et `ProxyPassReverse`, mécanismes documentés par Apache pour le reverse proxy.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://httpd.apache.org\&sz=32)
+
+Apache HTTP Server Version 2.4+1
+
+
+
+## **8. Sécuriser le réseau et les accès**
+
+Le pare-feu doit empêcher tout accès direct à Tomcat depuis Internet.
+
+### **Étape 8.1 – Pare-feu du WAF**
+
+Sur `waf01`, installe UFW :
+
+```bash
+sudo apt install -y ufw
+```
+
+Avant de l'activer, autorise ton adresse IP ou ton sous-réseau d'administration SSH. Exemple :
+
+```bash
+sudo ufw allow from 192.168.10.0/24 to any port 22 proto tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw enable
+sudo ufw status verbose
+```
+
+En production, remplace le sous-réseau d'exemple par le réseau d'administration réellement autorisé.
+
+### **Étape 8.2 – Pare-feu du serveur applicatif**
+
+Sur `app01` :
+
+```bash
+sudo apt install -y ufw
+
+sudo ufw allow from 192.168.10.10 to any port 8443 proto tcp
+sudo ufw allow from 192.168.10.0/24 to any port 22 proto tcp
+
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw enable
+sudo ufw status verbose
+```
+
+Adapte la règle SSH à ton réseau d'administration. Si MariaDB est uniquement utilisé localement par Tomcat, ne publie pas le port 3306.
+
+Résultat attendu
+
+- Internet peut joindre Apache sur 80/443.
+- Le WAF peut joindre Tomcat sur 8443.
+- Un poste Internet ne peut pas joindre directement Tomcat.
+- MariaDB n'est pas exposé.
+
+### **Étape 8.3 – Faire confiance uniquement au WAF pour les en-têtes proxy**
+
+Apache transmet les informations de proxy à Tomcat. Dans le bloc `Host` de `/opt/tomcat/conf/server.xml`, tu peux ajouter :
+
+```xml
+<Valve
+    className="org.apache.catalina.valves.RemoteIpValve"
+    internalProxies="192\\.168\\.10\\.10"
+    remoteIpHeader="x-forwarded-for"
+    protocolHeader="x-forwarded-proto" />
+```
+
+Cela permet à Tomcat de prendre en compte l'adresse cliente et le protocole transmis par le proxy de confiance. Ne fais jamais confiance à tous les réseaux internes ou à des en-têtes fournis directement par Internet.
+
+Redémarre Tomcat :
+
+```bash
+sudo systemctl restart tomcat
+```
+
+## **9. Tester le fonctionnement du WAF**
+
+On effectue les tests uniquement depuis le laboratoire et sur l'application que tu contrôles.
+
+### **Étape 9.1 – Vérifier le reverse proxy**
+
+Depuis un poste de test :
+
+```bash
+curl -k -I https://waf.lab.example/
+```
+
+Tu dois recevoir une réponse HTTP de l'application ou une réponse cohérente avec son état de configuration.
+
+Vérifie aussi le backend :
+
+```bash
+curl -vk https://192.168.10.20:8443/
+```
+
+### **Étape 9.2 – Vérifier que ModSecurity est chargé**
+
+Sur `waf01` :
+
+```bash
+sudo apachectl -M | grep security2
+```
+
+Puis :
+
+```bash
+sudo grep -i modsecurity /var/log/apache2/error.log
+```
+
+### **Étape 9.3 – Vérifier les journaux**
+
+```bash
+sudo tail -f /var/log/apache2/modsec_audit.log
+```
+
+Dans une autre session :
+
+```bash
+sudo tail -f /var/log/apache2/application_error.log
+```
+
+### **Étape 9.4 – Tester une détection SQLi**
+
+En mode `DetectionOnly`, envoie une requête de test :
+
+```bash
+curl -k -G \
+  --data-urlencode "q=1' OR '1'='1" \
+  https://waf.lab.example/
+```
+
+### **Étape 9.5 – Tester une détection XSS**
+
+```bash
+curl -k -G \
+  --data-urlencode 'q=<script>alert(1)</script>' \
+  https://waf.lab.example/
+```
+
+Ces requêtes servent à vérifier la détection. En `DetectionOnly`, une réponse HTTP 200 ne signifie pas que le WAF a ignoré l'attaque : consulte les journaux pour voir si une règle CRS a déclenché une alerte.
+
+Tu peux également tester avec OWASP ZAP dans le périmètre autorisé de ton laboratoire.
+
+## **10. Passer progressivement en mode blocage**
+
+Ne fais cette étape qu'après avoir testé les parcours fonctionnels de l'application et analysé les alertes.
+
+Sur `waf01` :
+
+```bash
+sudo vim /etc/modsecurity/modsecurity.conf
+```
+
+Remplace :
+
+```apache
+SecRuleEngine DetectionOnly
+```
+
+par :
+
+```apache
+SecRuleEngine On
+```
+
+Teste et redémarre :
+
+```bash
+sudo apachectl configtest
+sudo systemctl restart apache2
+```
+
+Refais les tests SQLi et XSS.
+
+Résultat attendu
+
+Les requêtes détectées comme malveillantes par les règles CRS doivent être bloquées, généralement avec une réponse HTTP 403, selon la règle et le seuil d'anomalie atteint.
+
+**Ne cherche pas à faire bloquer toutes les requêtes suspectes au prix de faux positifs.** Si une requête métier légitime est bloquée, identifie précisément la règle et son paramètre déclencheur, puis crée une exclusion limitée à cette route ou à ce paramètre. Le guide CRS détaille cette méthode.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://coreruleset.org\&sz=32)
+
+CRS Project+1
+
+
+
+## **11. Terminer l'installation de Security Shepherd**
+
+Cette partie est nécessaire pour que l'application de laboratoire fonctionne réellement.
+
+### **Étape 11.1 – Configurer MariaDB**
+
+Sur `app01` :
+
+```bash
+sudo mariadb
+```
+
+Dans MariaDB :
+
+```sql
+ALTER USER 'root'@'localhost'
+IDENTIFIED BY 'REMPLACER_PAR_UN_MOT_DE_PASSE_LONG_ET_UNIQUE';
+
+FLUSH PRIVILEGES;
+EXIT;
+```
+
+Vérifie la connexion :
+
+```bash
+mariadb -u root -p
+```
+
+Ne désactive pas la résolution des noms d'hôtes dans MariaDB : la documentation de Security Shepherd précise que ses comptes de base de données utilisent `localhost`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
+
+OWASP Security Shepherd
+
+
+
+### **Étape 11.2 – Préparer les paramètres de connexion**
+
+Crée le fichier :
+
+```bash
+sudo -u tomcat nano /opt/tomcat/conf/database.properties
 ```
 
 Contenu :
@@ -342,40 +887,38 @@ databaseConnectionURL=jdbc:mariadb://localhost:3306/
 DriverType=org.mariadb.jdbc.Driver
 databaseSchema=core
 databaseUsername=root
-databasePassword=REMPLACE_PAR_LE_MOT_DE_PASSE_MARIADB
+databasePassword=REMPLACER_PAR_LE_MOT_DE_PASSE_MARIADB
 databaseOptions=useUnicode=true&character_set_server=utf8mb4
 ```
 
-Protège ce fichier :
+Protège le fichier :
 
 ```bash
 sudo chown tomcat:tomcat /opt/tomcat/conf/database.properties
 sudo chmod 600 /opt/tomcat/conf/database.properties
 ```
 
-### **6.3 Déployer le WAR**
+Pour une application métier en production, utilise un compte de base de données dédié avec des privilèges minimaux, plutôt que le compte administrateur MariaDB. Ce compte `root` est ici utilisé pour suivre la procédure d'installation de Security Shepherd.
+
+### **Étape 11.3 – Initialiser Security Shepherd**
+
+Après le déploiement du WAR et le démarrage de Tomcat, récupère le jeton d'authentification :
 
 ```bash
-sudo systemctl stop tomcat
-
-sudo rm -rf /opt/tomcat/webapps/ROOT
-sudo cp ~/security-shepherd/SecurityShepherd.war \
-  /opt/tomcat/webapps/ROOT.war
-
-sudo chown tomcat:tomcat /opt/tomcat/webapps/ROOT.war
-
-sudo systemctl start tomcat
+sudo cat /opt/tomcat/conf/SecurityShepherd.auth
 ```
 
-Contrôle les journaux :
+Ouvre l'application via le WAF, puis utilise l'assistant d'initialisation avec :
 
-```bash
-sudo tail -f /opt/tomcat/logs/catalina.out
-```
+- Hôte MariaDB : `localhost`
+- Port : `3306`
+- Utilisateur : `root`
+- Mot de passe : celui défini précédemment
+- Mode : `Fresh Database`
+- NoSQL : désactivé si MongoDB n'est pas installé
+- Unsafe Challenges : désactivé sauf environnement isolé
 
-### **6.4 Initialiser l'application**
-
-La documentation officielle indique que l'application affiche une page de configuration de base de données lors du premier lancement.&#x20;
+La documentation officielle détaille ces étapes et indique également les paramètres de première connexion.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
 
@@ -383,697 +926,206 @@ OWASP Security Shepherd
 
 
 
-Depuis un navigateur accessible au serveur applicatif, utilise temporairement :
+## **12. Mettre en place les journaux et la supervision**
 
-```plaintext
-https://192.168.10.20:8443
-```
+### **Étape 12.1 – Contrôler les journaux Apache et ModSecurity**
 
-Le certificat est autosigné : l'avertissement du navigateur est attendu dans ce laboratoire.
-
-Sur la page de configuration :
-
-1. Récupère le jeton d'authentification dans `/opt/tomcat/conf/SecurityShepherd.auth`.
-2. Indique `localhost` comme hôte MariaDB.
-3. Indique le port `3306`.
-4. Utilise le compte `root` et son mot de passe.
-5. Sélectionne `Fresh Database`.
-6. Laisse les défis NoSQL désactivés.
-7. Laisse les défis dangereux désactivés, sauf si tu as isolé complètement le serveur.
-8. Valide la configuration.
-
-Le compte initial documenté est `admin` avec le mot de passe `password` : change-le dès la première connexion. Ferme également le module NoSQL Injection One, qui n'est pas fonctionnel dans l'installation manuelle décrite par le projet.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://owasp.github.io\&sz=32)
-
-OWASP Security Shepherd
-
-
-
-## **7. Installer Coraza SPOA sur le serveur WAF**
-
-Sur le serveur Debian 12 `192.168.10.10`, nous allons installer le connecteur officiel Coraza SPOA pour HAProxy.
-
-**À connaître avant l'installation :** Coraza SPOA utilise l'interface SPOE de HAProxy. Le projet fournit un exemple de compilation, un fichier YAML de configuration et un fichier de configuration SPOE. L'intégration HAProxy est encore classée expérimentale par le projet Coraza : ce laboratoire servira aussi à en vérifier le bon fonctionnement.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
-### **7.1 Installer Go**
-
-Le paquet Go fourni par Debian 12 peut être trop ancien pour la version actuelle du projet. Utilise une version récente de Go disponible sur le site officiel.
-
-[Téléchargements officiels Go](https://go.dev/dl/?utm_source=chatgpt.com)
-
-Pour une machine `amd64`, exemple avec Go 1.24.6 :
+Sur le WAF :
 
 ```bash
-cd /tmp
-
-wget https://go.dev/dl/go1.24.6.linux-amd64.tar.gz
-
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.24.6.linux-amd64.tar.gz
-
-echo 'export PATH=$PATH:/usr/local/go/bin' \
-  | sudo tee /etc/profile.d/go.sh
-
-source /etc/profile.d/go.sh
-
-go version
+sudo tail -f /var/log/apache2/application_access.log
 ```
-
-Si le fichier `go.mod` du dépôt exige une version plus récente, installe la version indiquée par ce fichier plutôt que de conserver cet exemple.
-
-### **7.2 Télécharger et compiler Coraza SPOA**
 
 ```bash
-cd /opt
-
-sudo git clone https://github.com/corazawaf/coraza-spoa.git
-
-sudo chown -R "$USER":"$USER" /opt/coraza-spoa
-
-cd /opt/coraza-spoa
-
-cat go.mod | head
+sudo tail -f /var/log/apache2/application_error.log
 ```
-
-Compile le projet :
 
 ```bash
-go run mage.go build
+sudo tail -f /var/log/apache2/modsec_audit.log
 ```
 
-Le binaire doit être généré dans :
+### **Étape 12.2 – Contrôler les journaux Tomcat**
 
-```plaintext
-/opt/coraza-spoa/build/coraza-spoa
-```
-
-Vérifie :
+Sur le serveur applicatif :
 
 ```bash
-ls -lh build/coraza-spoa
+sudo journalctl -u tomcat -f
 ```
-
-Installe-le :
 
 ```bash
-sudo install -m 0755 \
-  build/coraza-spoa \
-  /usr/local/bin/coraza-spoa
-```
-
-### **7.3 Créer l'utilisateur de service**
-
-```bash
-sudo useradd \
-  --system \
-  --no-create-home \
-  --shell /usr/sbin/nologin \
-  coraza-spoa
-```
-
-Prépare les répertoires :
-
-```bash
-sudo mkdir -p /etc/coraza-spoa
-
-sudo chown root:coraza-spoa /etc/coraza-spoa
-sudo chmod 750 /etc/coraza-spoa
-```
-
-### **7.4 Configurer Coraza et OWASP CRS**
-
-Le dépôt fournit un fichier d'exemple dans `example/coraza-spoa.yaml`. Celui-ci utilise les règles OWASP CRS intégrées au projet : tu n'as donc pas besoin de télécharger séparément CRS pour cette configuration de départ.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
-Copie le fichier :
-
-```bash
-sudo cp \
-  /opt/coraza-spoa/example/coraza-spoa.yaml \
-  /etc/coraza-spoa/coraza-spoa.yaml
-```
-
-Édite-le :
-
-```bash
-sudo nano /etc/coraza-spoa/coraza-spoa.yaml
-```
-
-Configure les paramètres suivants :
-
-```yaml
-bind: 127.0.0.1:9000
-
-log_level: info
-log_file: /dev/stdout
-log_format: console
-
-default_application: sample_app
-
-applications:
-  - name: sample_app
-    directives: |
-      Include @coraza.conf-recommended
-      Include @crs-setup.conf.example
-      Include @owasp_crs/*.conf
-
-      SecRuleEngine DetectionOnly
-
-    response_check: false
-    transaction_ttl_ms: 60000
-
-    log_level: info
-    log_file: /dev/stdout
-    log_format: console
-```
-
-**Pourquoi&#x20;**`DetectionOnly`**&#x20;?**
-
-Cela permet de vérifier les détections avant d'activer le blocage. Nous passerons à `SecRuleEngine On` une fois les premiers tests et les faux positifs analysés.
-
-Vérifie que le fichier est lisible par le service :
-
-```bash
-sudo chown root:coraza-spoa \
-  /etc/coraza-spoa/coraza-spoa.yaml
-
-sudo chmod 640 \
-  /etc/coraza-spoa/coraza-spoa.yaml
-```
-
-### **7.5 Créer le service systemd**
-
-```bash
-sudo nano /etc/systemd/system/coraza-spoa.service
-```
-
-Contenu :
-
-```ini
-[Unit]
-Description=Coraza WAF SPOA
-After=network.target
-
-[Service]
-Type=simple
-User=coraza-spoa
-Group=coraza-spoa
-
-ExecStart=/usr/local/bin/coraza-spoa \
-  -config=/etc/coraza-spoa/coraza-spoa.yaml
-
-Restart=on-failure
-RestartSec=5
-
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-ProtectHome=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Active le service :
-
-```bash
-sudo systemctl daemon-reload
-
-sudo systemctl enable --now coraza-spoa
-
-sudo systemctl status coraza-spoa
-```
-
-Contrôle le port :
-
-```bash
-sudo ss -lntp | grep 9000
-```
-
-Tu dois voir Coraza écouter sur `127.0.0.1:9000`, pas sur toutes les interfaces réseau.
-
-Consulte les logs :
-
-```bash
-sudo journalctl -u coraza-spoa -f
-```
-
-## **8. Configurer HAProxy pour utiliser Coraza**
-
-### **8.1 Créer le certificat TLS du reverse proxy**
-
-Sur le serveur WAF :
-
-```bash
-sudo mkdir -p /etc/haproxy/certs
-cd /etc/haproxy/certs
-```
-
-Génère un certificat de laboratoire :
-
-```bash
-sudo openssl req -x509 -nodes \
-  -newkey rsa:3072 \
-  -keyout lab.key \
-  -out lab.crt \
-  -days 365 \
-  -subj "/CN=192.168.10.10" \
-  -addext "subjectAltName=IP:192.168.10.10"
-```
-
-HAProxy utilise un fichier contenant le certificat et la clé privée :
-
-```bash
-sudo sh -c 'cat lab.crt lab.key > lab.pem'
-
-sudo chmod 600 lab.pem
-```
-
-### **8.2 Configurer le fichier SPOE**
-
-Crée :
-
-```bash
-sudo nano /etc/haproxy/coraza.cfg
-```
-
-Ajoute :
-
-```ini
-[coraza]
-
-spoe-agent coraza-agent
-    groups coraza-req
-    option var-prefix coraza
-    option set-on-error error
-    timeout hello 2s
-    timeout idle 2m
-    timeout processing 500ms
-    use-backend coraza-spoa
-    log global
-
-spoe-message coraza-req
-    args app=var(txn.coraza.app) src-ip=src src-port=src_port dst-ip=dst dst-port=dst_port method=method path=path query=query version=req.ver headers=req.hdrs body=req.body exportRuleIDs=bool(false)
-
-spoe-group coraza-req
-    messages coraza-req
-```
-
-Ces paramètres reprennent la structure de l'exemple officiel Coraza SPOA.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
-### **8.3 Configurer HAProxy**
-
-Sauvegarde l'ancien fichier :
-
-```bash
-sudo cp /etc/haproxy/haproxy.cfg \
-  /etc/haproxy/haproxy.cfg.backup
-```
-
-Édite :
-
-```bash
-sudo nano /etc/haproxy/haproxy.cfg
-```
-
-Configuration de départ :
-
-```haproxy
-global
-    log /dev/log local0
-    log /dev/log local1 notice
-    maxconn 2048
-
-defaults
-    log global
-    mode http
-    option httplog
-    option dontlognull
-
-    timeout connect 10s
-    timeout client 60s
-    timeout server 60s
-
-frontend https_front
-    bind *:443 ssl crt /etc/haproxy/certs/lab.pem
-
-    # Nom de l'application déclaré dans Coraza
-    http-request set-var(txn.coraza.app) str(sample_app)
-
-    # Transmission à Coraza
-    filter spoe engine coraza config /etc/haproxy/coraza.cfg
-    http-request send-spoe-group coraza coraza-req
-
-    # Blocage des requêtes détectées
-    http-request deny deny_status 403 hdr waf-block "request" \
-        if { var(txn.coraza.action) -m str deny }
-
-    # En cas d'erreur du connecteur
-    http-request deny deny_status 500 \
-        if { var(txn.coraza.error) -m int gt 0 }
-
-    # En-têtes transmis à Tomcat
-    http-request set-header X-Forwarded-Proto https
-    http-request set-header X-Forwarded-Host 192.168.10.10
-
-    default_backend tomcat_backend
-
-backend tomcat_backend
-    mode http
-    option forwardfor
-
-    # Certificat autosigné du serveur Tomcat :
-    # verify none est uniquement destiné à ce laboratoire.
-    server tomcat1 192.168.10.20:8443 ssl verify none
-
-backend coraza-spoa
-    mode tcp
-    option spop-check
-    server coraza1 127.0.0.1:9000 check
-```
-
-La chaîne de traitement reprend le mécanisme officiel : HAProxy transmet les requêtes à Coraza, puis applique la décision renvoyée par le WAF.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
-
-
-### **8.4 Vérifier et redémarrer HAProxy**
-
-```bash
-sudo haproxy -c -f /etc/haproxy/haproxy.cfg
-```
-
-Si le résultat indique que la configuration est valide :
-
-```bash
-sudo systemctl enable haproxy
-
-sudo systemctl restart haproxy
-
-sudo systemctl status haproxy
-```
-
-Contrôle les ports :
-
-```bash
-sudo ss -lntp | grep -E ':443|:9000'
-```
-
-## **9. Sécuriser le réseau entre les deux serveurs**
-
-Nous devons empêcher les machines autres que le WAF d'accéder directement à Tomcat.
-
-### **9.1 Sur le serveur applicatif**
-
-Installe UFW :
-
-```bash
-sudo apt install -y ufw
-```
-
-Autorise SSH depuis ton réseau d'administration. Exemple :
-
-```bash
-sudo ufw allow from 192.168.10.0/24 to any port 22 proto tcp
-```
-
-Autorise le WAF à accéder au Tomcat HTTPS :
-
-```bash
-sudo ufw allow from 192.168.10.10 \
-  to any port 8443 proto tcp
-```
-
-Active le pare-feu :
-
-```bash
-sudo ufw enable
-sudo ufw status numbered
-```
-
-Ne crée aucune règle autorisant tout le réseau à accéder à 8443.
-
-### **9.2 Sur le serveur WAF**
-
-```bash
-sudo apt install -y ufw
-
-sudo ufw allow from 192.168.10.0/24 \
-  to any port 22 proto tcp
-
-sudo ufw allow from 192.168.10.0/24 \
-  to any port 443 proto tcp
-
-sudo ufw enable
-sudo ufw status numbered
-```
-
-Adapte la règle SSH si ton poste d'administration se trouve sur un autre réseau.
-
-### **9.3 Vérifier la communication**
-
-Depuis le serveur WAF :
-
-```bash
-ping -c 4 192.168.10.20
-```
-
-Puis :
-
-```bash
-curl -k -I https://192.168.10.20:8443/
-```
-
-Tu dois obtenir une réponse HTTP de Tomcat ou de l'application.
-
-Ensuite, depuis ton poste de test, ouvre :
-
-```plaintext
-https://192.168.10.10
-```
-
-Tu dois arriver sur Security Shepherd à travers HAProxy et Coraza.
-
-Si tu n'arrives pas à accéder à l'application, vérifie les trois journaux :
-
-```bash
-# Serveur WAF
-sudo journalctl -u haproxy -f
-
-# Serveur WAF
-sudo journalctl -u coraza-spoa -f
-
-# Serveur applicatif
 sudo tail -f /opt/tomcat/logs/catalina.out
 ```
 
-## **10. Vérifier le fonctionnement de Coraza en mode détection**
+### **Étape 12.3 – Surveiller les services**
 
-À cette étape, Coraza est configuré en `DetectionOnly`.
-
-Cela signifie que le WAF analyse les requêtes et journalise les détections, mais ne bloque pas encore les requêtes malveillantes.
-
-Depuis ta machine de test, vérifie d'abord le fonctionnement normal :
+Sur le WAF :
 
 ```bash
-curl -k -I https://192.168.10.10/
+systemctl is-active apache2
+systemctl is-active ssh
+df -h
+free -h
 ```
 
-Tu dois obtenir une réponse HTTP de l'application ou une redirection vers sa page de connexion.
-
-### **Tests SQL Injection**
+Sur le serveur applicatif :
 
 ```bash
-curl -k -i \
-'https://192.168.10.10/?id=1%27%20OR%20%271%27%3D%271'
+systemctl is-active tomcat
+systemctl is-active mariadb
+df -h
+free -h
 ```
 
-### **Tests XSS**
+Pour une production, ajoute une supervision centralisée, avec alertes en cas de :
+
+- Arrêt d'Apache ou de Tomcat.
+- Augmentation des erreurs HTTP 5xx.
+- Hausse anormale des réponses 403.
+- Saturation CPU, mémoire ou disque.
+- Augmentation du nombre d'alertes WAF.
+- Échec des sauvegardes.
+
+Évite de conserver les journaux d'audit indéfiniment : configure une rotation, une durée de rétention adaptée et des droits d'accès stricts. Les logs peuvent contenir des données personnelles ou des secrets transmis dans les requêtes.
+
+## **13. Préparer les sauvegardes et la reprise**
+
+Sur le serveur applicatif, sauvegarde :
+
+- `/opt/tomcat/conf/`
+- Le fichier WAR déployé.
+- Les bases MariaDB.
+- Les fichiers de configuration et les certificats.
+
+Exemple de sauvegarde MariaDB :
 
 ```bash
-curl -k -i \
-'https://192.168.10.10/?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E'
+sudo mariadb-dump \
+  --single-transaction \
+  --all-databases \
+  > /root/mariadb-backup.sql
 ```
 
-### **Tests Path Traversal**
+Sur le WAF, sauvegarde :
 
-```bash
-curl -k -i \
-'https://192.168.10.10/%2e%2e/%2e%2e/etc/passwd'
-```
+- `/etc/apache2/`
+- `/etc/modsecurity/`
+- Les règles personnalisées.
+- Les certificats et leurs clés privées, stockés de façon chiffrée.
 
-Ces requêtes servent à vérifier les mécanismes de détection. Elles ne doivent être envoyées qu'à ton laboratoire.
+Ne conserve pas les seules sauvegardes sur les machines sauvegardées. Copie-les vers un emplacement distinct, protégé et contrôlé.
 
-### **Observer les événements Coraza**
+Teste périodiquement une restauration sur un environnement séparé.
 
-Sur le serveur WAF :
+## **14. Passage en production : architecture haute disponibilité**
 
-```bash
-sudo journalctl -u coraza-spoa -f
-```
+Le déploiement à deux machines est un socle fonctionnel, mais il ne constitue pas une architecture hautement disponible.
 
-Tu dois rechercher notamment :
+Pour un service critique, vise cette évolution :
 
-- les requêtes détectées ;
-- les identifiants des règles déclenchées ;
-- les scores d'anomalie ;
-- les éventuelles erreurs de traitement.
+**Internet**
 
-Le dépôt Coraza SPOA documente les variables de transaction disponibles dans HAProxy, notamment le statut WAF, le score d'anomalie et le nombre de règles déclenchées.&#x20;
+**Load Balancer redondé**
 
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+**WAF 01**
 
-GitHub
+Apache + ModSecurity + CRS
+
+**WAF 02**
+
+Apache + ModSecurity + CRS
+
+**APP 01**
+
+Tomcat
+
+**APP 02**
+
+Tomcat
+
+**Base de données redondée**
+
+Les points à ajouter :
+
+1. Deux WAF configurés de manière identique.
+2. Un répartiteur de charge lui-même redondé.
+3. Deux serveurs applicatifs.
+4. Une stratégie de réplication et de sauvegarde de la base de données.
+5. Une synchronisation contrôlée des règles CRS et des exclusions.
+6. Des tests de bascule et de restauration.
+
+Le WAF ne doit jamais être le seul point de panne de ton architecture.
+
+## **15. Vérifications avant la mise en service**
+
+Voici la checklist que je te recommande de faire valider avant toute exposition publique.
+
+**Checklist de validation**
+
+0/13
+
+Apache démarre sans erreur de configuration.
+
+ModSecurity est chargé dans Apache.
+
+Le chargeur OWASP CRS est inclus une seule fois.
+
+Les requêtes normales de l'application fonctionnent.
+
+Les tests SQLi et XSS génèrent des alertes.
+
+Les requêtes malveillantes sont bloquées après activation de SecRuleEngine On.
+
+Tomcat est inaccessible directement depuis Internet.
+
+La connexion WAF → Tomcat utilise HTTPS avec validation du certificat.
+
+Les accès SSH sont restreints.
+
+Les certificats sont renouvelables et leurs clés protégées.
+
+Les journaux sont centralisés ou sauvegardés et leur rotation est configurée.
+
+Les sauvegardes ont été restaurées avec succès sur un environnement de test.
+
+Les procédures de retour arrière et de reprise sont documentées.
+
+## **16. Documentation officielle à conserver**
+
+- [ModSecurity v2 – installation Apache](https://modsecurity.org/docs/2-installation/2-5-modsecurity-v2-apache/?utm_source=chatgpt.com)
+- [OWASP CRS – guide d'installation complet](https://coreruleset.org/docs/1-getting-started/1-2-extended_install/?utm_source=chatgpt.com)
+- [Apache – reverse proxy](https://httpd.apache.org/docs/current/howto/reverse_proxy.html?utm_source=chatgpt.com)
+- [Security Shepherd – installation manuelle](https://owasp.github.io/SecurityShepherd/manual-setup/?utm_source=chatgpt.com)
+- [Apache Tomcat 11 – documentation](https://tomcat.apache.org/tomcat-11.0-doc/?utm_source=chatgpt.com)
+
+**Attention à la version des règles :** le paquet CRS disponible dans Debian 12 est ancien par rapport aux releases récentes du projet. Pour une production, il faut définir une stratégie de suivi des versions, de mise à jour et de tests de compatibilité, plutôt que considérer l'installation initiale comme définitive.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://packages.debian.org\&sz=32)
+
+packages.debian.org+1
 
 
 
-## **11. Activer le blocage des attaques**
+## **17. Ce que nous allons obtenir**
 
-Une fois les premières observations réalisées, modifie le fichier :
+Objectif du projet
 
-```bash
-sudo nano /etc/coraza-spoa/coraza-spoa.yaml
-```
+| Composant         | Résultat                       |
+| ----------------- | ------------------------------ |
+| Debian 12 WAF     | Serveur frontal                |
+| Apache 2.4        | Reverse proxy HTTPS            |
+| ModSecurity v2    | Moteur de filtrage             |
+| OWASP CRS         | Détection des attaques web     |
+| Debian 12 APP     | Serveur applicatif privé       |
+| Tomcat 11         | Serveur Java                   |
+| MariaDB           | Base de données du laboratoire |
+| Security Shepherd | Application vulnérable de test |
+| UFW               | Filtrage réseau                |
+| Logs              | Traçabilité des événements     |
 
-Remplace :
+**Une distinction essentielle :** Security Shepherd sert à tester et à entraîner ton WAF, pas à héberger une application de production exposée aux clients. En production, tu garderas le même frontal WAF et tu remplaceras Security Shepherd par ton application métier.
 
-```plaintext
-SecRuleEngine DetectionOnly
-```
+### **Pour adapter les commandes à ton infrastructure**
 
-par :
+J'ai besoin d'une seule précision : **tu comptes installer ce projet sur deux machines virtuelles VMware/VirtualBox, sur Proxmox, ou sur deux serveurs physiques ?**
 
-```plaintext
-SecRuleEngine On
-```
-
-Redémarre Coraza :
-
-```bash
-sudo systemctl restart coraza-spoa
-sudo systemctl status coraza-spoa
-```
-
-Vérifie HAProxy :
-
-```bash
-sudo haproxy -c -f /etc/haproxy/haproxy.cfg
-sudo systemctl status haproxy
-```
-
-Refais les trois tests précédents.
-
-Résultat attendu
-
-Si une requête déclenche une règle bloquante et atteint le seuil de détection CRS, HAProxy doit retourner :
-
-```http
-HTTP/1.1 403 Forbidden
-```
-
-Toutes les requêtes contenant un caractère suspect ne seront pas forcément bloquées : la décision dépend des règles CRS, du score d'anomalie et de la configuration.
-
-## **12. Réaliser les tests avec OWASP ZAP**
-
-[Zed Attack Proxy (Formerly OWASP ZAP): 7 Key Features & Tutorial | Radware](https://images.openai.com/static-rsc-4/stQy0yJma1Kh2rpllJ4L27owOBycfgYejMkrAd5eH1faA01WnbprROPp5g6OaON8giHmr1FbiY8ty8z_iFTLjUv-k5ZLLS2MQ5TXm-nHG27m6dI9hNSu4XhPMTrqkYsuWOQkqRp-dpgB4Z6q3kzt8nNyYNRyrmrcSN7TMgHscmk?purpose=inline)
-
-**OWASP ZAP**
-
-Scanner de sécurité web pour tester les vulnérabilités de l'application.
-
-[Télécharger OWASP ZAP](https://www.zaproxy.org/download/?utm_source=chatgpt.com)
-
-Sur ta machine de test :
-
-1. Installe OWASP ZAP.
-2. Ouvre ZAP.
-3. Configure le navigateur pour passer par le proxy ZAP.
-4. Accède à `https://192.168.10.10`.
-5. Explore les pages de Security Shepherd.
-6. Lance d'abord un scan passif.
-7. Lance ensuite un scan actif uniquement sur cette application de laboratoire isolée.
-8. Observe les alertes dans ZAP et les événements dans Coraza.
-
-Attention à ne pas scanner le serveur de production, le réseau d'une entreprise ou des machines qui ne font pas partie de ton laboratoire.
-
-## **13. Tableau de validation final**
-
-Voici les résultats que tu devras mesurer pendant ton projet :
-
-| Test                           | Mode détection          | Mode blocage                      |
-| ------------------------------ | ----------------------- | --------------------------------- |
-| Navigation normale             | Autorisée               | Autorisée                         |
-| SQL Injection                  | Détection dans les logs | Blocage si seuil atteint          |
-| XSS                            | Détection dans les logs | Blocage si seuil atteint          |
-| Path Traversal                 | Détection dans les logs | Blocage si seuil atteint          |
-| Requête HTTP normale           | Autorisée               | Autorisée                         |
-| Faux positif sur l'application | À identifier            | À corriger avec une règle adaptée |
-
-Pour ton rapport, conserve les résultats des deux modes. Cela te permettra de démontrer la différence entre la détection et la prévention.
-
-## **14. Documentation officielle à conserver**
-
-| Projet               | Documentation                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Coraza SPOA          | [Dépôt officiel et compilation](https://github.com/corazawaf/coraza-spoa/blob/main/README.md?utm_source=chatgpt.com)          |
-| Coraza configuration | [Exemple YAML officiel](https://github.com/corazawaf/coraza-spoa/blob/main/example/coraza-spoa.yaml?utm_source=chatgpt.com)   |
-| HAProxy SPOE         | [Exemple SPOE officiel](https://github.com/corazawaf/coraza-spoa/blob/main/example/haproxy/coraza.cfg?utm_source=chatgpt.com) |
-| OWASP CRS            | [OWASP Core Rule Set](https://coreruleset.org/?utm_source=chatgpt.com)                                                        |
-| Security Shepherd    | [Installation manuelle sur Tomcat](https://owasp.github.io/SecurityShepherd/manual-setup/?utm_source=chatgpt.com)             |
-| Tomcat 11            | [Documentation Apache Tomcat](https://tomcat.apache.org/tomcat-11.0-doc/?utm_source=chatgpt.com)                              |
-
-## **15. Les points à ne pas négliger**
-
-- L'intégration Coraza SPOA/HAProxy est expérimentale : vérifie notamment que le WAF reçoit bien les requêtes, que les décisions sont appliquées et que les erreurs SPOA ne provoquent pas de comportement inattendu.
-- La configuration proposée utilise un certificat autosigné et `verify none` entre HAProxy et Tomcat : c'est réservé au laboratoire.
-- Ne laisse pas l'application vulnérable accessible depuis Internet.
-- Conserve une copie des configurations avant chaque modification.
-- Ne passe en mode blocage qu'après avoir analysé les faux positifs.
-- Pour une mise en production, il faudra notamment mettre en place une validation TLS stricte, une gestion des mises à jour et une supervision.
-
-**Mon conseil pour ton projet :** réalise d'abord l'installation et vérifie le parcours d'une requête normale. Ensuite, valide Coraza en mode détection, puis active le blocage. Cela donnera une démonstration claire de la valeur ajoutée du WAF.
-
-## **16. Vérification avant de continuer**
-
-Il y a un point important : je souhaite éviter que tu installes tous les composants avant de découvrir un problème de réseau ou de compatibilité.
-
-Après les étapes 1 à 9, envoie-moi ces trois résultats :
-
-**Sur le serveur WAF :**
-
-```bash
-go version
-haproxy -vv
-sudo systemctl status coraza-spoa --no-pager
-```
-
-**Sur le serveur applicatif :**
-
-```bash
-java -version
-sudo systemctl status tomcat --no-pager
-sudo ss -lntp | grep 8443
-```
-
-Avec ces résultats, je pourrai vérifier le socle technique et t'aider à corriger les éventuelles erreurs avant de passer aux campagnes de tests de sécurité.
+Cela me permettra de t'indiquer précisément le paramétrage réseau, les interfaces, les adresses IP et les règles de filtrage adaptées à ton installation.
